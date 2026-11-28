@@ -13,6 +13,13 @@ import { Button } from "@/components/ui/button";
 import { buildUnitQuestions, getItem, getUnit, hiraganaUnits, isScriptId, scripts, type ScriptId } from "@/data/kana";
 import { useAppStore } from "@/lib/app-store";
 import {
+  advanceLessonQueue,
+  createLessonQueue,
+  pendingRetryCount,
+  recordLessonAnswer,
+  type LessonQueueState,
+} from "@/lib/lesson-queue";
+import {
   COMBO_BONUS_AT,
   COMBO_BONUS_XP,
   combosFromResult,
@@ -58,20 +65,19 @@ function Lesson() {
   const { sistema, unidade } = Route.useSearch();
   const unit = sistema && unidade ? getUnit(sistema, unidade) : undefined;
   const blocked = Boolean(sistema && !scriptsForLevel(state.profileLevel).includes(sistema));
-  const questions = useMemo(
+  const baseQuestions = useMemo(
     () => (sistema && unit ? buildUnitQuestions(sistema, unit) : DEFAULT_QUESTIONS),
     [sistema, unit],
   );
   const backTo = sistema ? "/aprender" : "/inicio";
 
-  const [index, setIndex] = useState(0);
+  const [queueState, setQueueState] = useState<LessonQueueState>(() => createLessonQueue(baseQuestions));
   const [selected, setSelected] = useState<string | null>(null);
   const [combo, setCombo] = useState(0);
   const [streakCount, setStreakCount] = useState(0);
   const [maxCombo, setMaxCombo] = useState(0);
   const [combosCompleted, setCombosCompleted] = useState(0);
   const [comboCelebrating, setComboCelebrating] = useState(false);
-  const [correct, setCorrect] = useState(0);
   const [justScored, setJustScored] = useState(false);
   const [timeLeft, setTimeLeft] = useState(TOTAL_SECONDS);
   const [phase, setPhase] = useState<"playing" | "done" | "timeout">("playing");
@@ -85,11 +91,22 @@ function Lesson() {
   const writePadRef = useRef<WritePadHandle>(null);
   const comboTimerRef = useRef<number | null>(null);
 
-  const q = questions[index]!;
+  const entry = queueState.queue[queueState.index]!;
+  const q = entry.question;
+  const isRetry = entry.isRetry;
   const item = getItem(q.itemId);
   const isKanji = item.script === "kanji";
   const answered = q.kind === "choice" ? selected !== null : revealed;
-  const isLast = index === questions.length - 1;
+  const isLast = queueState.index === queueState.queue.length - 1;
+  const retriesAfterCurrent = pendingRetryCount({ ...queueState, index: queueState.index + 1 });
+  const retriesLabel =
+    isRetry && answered && retriesAfterCurrent === 0
+      ? "último erro corrigido!"
+      : (() => {
+          const n = isRetry ? (answered ? retriesAfterCurrent : retriesAfterCurrent + 1) : retriesAfterCurrent;
+          return n === 1 ? "falta 1" : `faltam ${n}`;
+        })();
+  const nextIsRetryRound = !isRetry && queueState.queue[queueState.index + 1]?.isRetry === true;
 
   useEffect(() => {
     return () => {
@@ -113,11 +130,11 @@ function Lesson() {
         window.clearTimeout(comboTimerRef.current);
         comboTimerRef.current = null;
       }
+      setQueueState((qs) => recordLessonAnswer(qs, ok));
       if (ok) {
         const nextStreak = streakCount + 1;
         setStreakCount(nextStreak);
         setMaxCombo((m) => Math.max(m, nextStreak));
-        setCorrect((c) => c + 1);
         setJustScored(true);
 
         const nextCombo = combo + 1;
@@ -174,12 +191,13 @@ function Lesson() {
       comboTimerRef.current = null;
     }
     setComboCelebrating(false);
-    if (isLast) {
+    const { next: advanced, done } = advanceLessonQueue(queueState);
+    if (done) {
       if (finished.current) return;
       finished.current = true;
       const r: LessonResult = {
-        correct,
-        total: questions.length,
+        correct: queueState.correct,
+        total: queueState.baseTotal,
         maxCombo,
         combosCompleted,
         seconds: TOTAL_SECONDS - timeLeft,
@@ -191,7 +209,7 @@ function Lesson() {
       setPhase("done");
       return;
     }
-    setIndex((i) => i + 1);
+    setQueueState(advanced);
     setSelected(null);
     setJustScored(false);
     setStrokes(0);
@@ -206,14 +224,13 @@ function Lesson() {
       comboTimerRef.current = null;
     }
     finished.current = false;
-    setIndex(0);
+    setQueueState(createLessonQueue(baseQuestions));
     setSelected(null);
     setCombo(0);
     setStreakCount(0);
     setMaxCombo(0);
     setCombosCompleted(0);
     setComboCelebrating(false);
-    setCorrect(0);
     setJustScored(false);
     setTimeLeft(TOTAL_SECONDS);
     setStrokes(0);
@@ -271,8 +288,8 @@ function Lesson() {
         <div className="text-6xl">⏰</div>
         <h1 className="mt-6 font-display text-3xl tracking-display">Tempo esgotado!</h1>
         <p className="mt-3 text-sm text-muted-foreground">
-          Você acertou {correct} de {questions.length}. Tente de novo para salvar sua ofensiva — dessa vez você já
-          conhece as imagens!
+          Você acertou {queueState.correct} de {queueState.baseTotal} de primeira. Tente de novo para salvar sua
+          ofensiva — dessa vez você já conhece as imagens!
         </p>
         <div className="mt-10 flex w-full flex-col gap-3">
           <Button variant="hero" size="xl" onClick={restart}>
@@ -286,7 +303,7 @@ function Lesson() {
     );
   }
 
-  const progress = ((index + (answered ? 1 : 0)) / questions.length) * 100;
+  const progress = (queueState.mastered / queueState.baseTotal) * 100;
 
   return (
     <div className="flex flex-1 flex-col px-5 pt-6 pb-6">
@@ -294,18 +311,30 @@ function Lesson() {
         <BackButton onClick={() => setExitOpen(true)} />
         <ProgressBar value={progress} className="flex-1" />
         <span className="font-display text-sm text-muted-foreground tabular-nums">
-          {index + 1}/{questions.length}
+          {queueState.mastered}/{queueState.baseTotal}
         </span>
       </div>
 
-      <h1 className="mt-6 text-center font-display text-3xl tracking-display">{title}</h1>
+      {isRetry ? (
+        <div className="mt-4 flex animate-rise items-center gap-2.5 rounded-2xl border border-warning/35 bg-warning-soft px-3.5 py-2.5 text-warning">
+          <RotateCcw className="size-4 shrink-0" />
+          <div className="min-w-0 flex-1 text-left">
+            <p className="font-display text-xs font-semibold tracking-wide">
+              Refazendo erro anterior · {retriesLabel}
+            </p>
+            <p className="text-[11px] opacity-85">Acerte para concluir — não entra na contagem de acertos</p>
+          </div>
+        </div>
+      ) : null}
+
+      <h1 className={cn("text-center font-display text-3xl tracking-display", isRetry ? "mt-4" : "mt-6")}>{title}</h1>
 
       <div className="mx-auto mt-4 flex items-center gap-6 rounded-md border border-foreground/70 px-5 py-1.5 font-display tracking-wide">
         <span>Tempo</span>
         <span className={cn("tabular-nums", timeLeft <= 20 && "text-destructive")}>{fmt(timeLeft)}</span>
       </div>
 
-      <div key={index} className="flex flex-1 animate-rise flex-col">
+      <div key={entry.attemptKey} className="flex flex-1 animate-rise flex-col">
         {q.kind === "choice" ? (
           <>
             <div className="mt-6 flex justify-center">
@@ -353,12 +382,17 @@ function Lesson() {
             {selected !== null && selected !== q.answer ? (
               <div className="mt-5 flex animate-rise items-center gap-3 rounded-2xl bg-destructive-soft px-4 py-3">
                 <MnemonicArt item={item} className="size-10 shrink-0 text-sm" />
-                <p className="text-sm">
-                  <strong className="font-display">
-                    {isKanji ? `${item.char} = ${item.meaning} (${item.romaji})` : `${item.char} = ${item.romaji}`}
-                  </strong>{" "}
-                  — {item.mnemonic}
-                </p>
+                <div className="text-sm">
+                  <p>
+                    <strong className="font-display">
+                      {isKanji ? `${item.char} = ${item.meaning} (${item.romaji})` : `${item.char} = ${item.romaji}`}
+                    </strong>{" "}
+                    — {item.mnemonic}
+                  </p>
+                  <p className="mt-1 text-xs font-medium text-destructive">
+                    Esta questão voltará no final para você tentar novamente.
+                  </p>
+                </div>
               </div>
             ) : null}
           </>
@@ -403,15 +437,20 @@ function Lesson() {
             ) : writeEval && !writeEval.ok ? (
               <div className="mt-4 flex animate-rise items-center gap-3 rounded-2xl bg-destructive-soft px-4 py-3">
                 <MnemonicArt item={item} className="size-10 shrink-0 text-sm" />
-                <p className="text-sm">
-                  <strong className="font-display text-destructive">
-                    {writeEval.reason === "off-target"
-                      ? "Traço fora do contorno."
-                      : "Traço incompleto — contorne todo o caractere."}
-                  </strong>{" "}
-                  {isKanji ? `${item.char} = ${item.meaning} (${item.romaji})` : `${item.char} = ${item.romaji}`} —{" "}
-                  {item.mnemonic}
-                </p>
+                <div className="text-sm">
+                  <p>
+                    <strong className="font-display text-destructive">
+                      {writeEval.reason === "off-target"
+                        ? "Traço fora do contorno."
+                        : "Traço incompleto — contorne todo o caractere."}
+                    </strong>{" "}
+                    {isKanji ? `${item.char} = ${item.meaning} (${item.romaji})` : `${item.char} = ${item.romaji}`} —{" "}
+                    {item.mnemonic}
+                  </p>
+                  <p className="mt-1 text-xs font-medium text-destructive">
+                    Esta questão voltará no final para você tentar novamente.
+                  </p>
+                </div>
               </div>
             ) : null}
           </>
@@ -430,7 +469,11 @@ function Lesson() {
             </Button>
           ) : (
             <Button variant="quiz" size="xl" className="mt-5" disabled={!answered} onClick={next}>
-              {isLast ? "Finalizar exercício" : "Próxima pergunta"}
+              {isLast
+                ? "Finalizar exercício"
+                : nextIsRetryRound
+                  ? `Refazer erros anteriores (${retriesAfterCurrent})`
+                  : "Próxima pergunta"}
             </Button>
           )}
         </div>
@@ -494,6 +537,14 @@ function LessonDone({
           </div>
         ))}
       </div>
+
+      {result.correct < result.total ? (
+        <p className="mt-3 text-center text-xs text-muted-foreground">
+          Você corrigiu {result.total - result.correct}{" "}
+          {result.total - result.correct === 1 ? "erro anterior" : "erros anteriores"} no final — apenas acertos de
+          primeira contam em Acertos.
+        </p>
+      ) : null}
 
       <div className="mt-4 space-y-2 rounded-2xl bg-primary-soft p-4 text-accent-foreground">
         <p className="flex justify-between font-display text-sm tracking-wide">
