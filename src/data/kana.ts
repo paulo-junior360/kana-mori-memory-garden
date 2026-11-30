@@ -86,7 +86,7 @@ export const hiraganaUnits: Unit[] = buildUnits("hiragana", "h", [
     ["い", "i", "Imã", "🧲"],
     ["う", "u", "Uh... pesado!", "🏋️"],
     ["え", "e", "Exercício", "🤸"],
-    ["お", "o", "Ô, que golaço!", "⚽"],
+    ["お", "o", "Olhos", "👀"],
   ]],
   ["Linha K", [
     ["か", "ka", "Caratê com grito de golpe", "🥋"],
